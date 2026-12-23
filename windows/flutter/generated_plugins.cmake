@@ -4,7 +4,6 @@
 
 list(APPEND FLUTTER_PLUGIN_LIST
   battery_plus
-  desktop_webview_window
   local_auth_windows
   pasteboard
   permission_handler_windows

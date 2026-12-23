@@ -1,0 +1,138 @@
+name: Build Windows ARM64
+
+# 与上游的 build_publish.yml 并列，不改动它。
+# 目前只做初步构建并上传产物，不做 Release。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-windows-arm64-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build Windows ARM64
+    runs-on: windows-11-arm
+    timeout-minutes: 180
+    env:
+      FLUTTER_VERSION: 3.44.8
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check host architecture
+        shell: pwsh
+        run: |
+          Write-Host "PROCESSOR_ARCHITECTURE = $env:PROCESSOR_ARCHITECTURE"
+          Write-Host "OSArchitecture = $([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)"
+          if ($env:PROCESSOR_ARCHITECTURE -ne 'ARM64') {
+            throw "runner 不是 ARM64 宿主"
+          }
+
+      - name: Install Flutter (ARM64 bootstrap)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = $env:FLUTTER_VERSION
+          $zip = Join-Path $env:RUNNER_TEMP "flutter_windows_$ver-stable.zip"
+          $url = "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_$ver-stable.zip"
+          Write-Host "Downloading $url"
+          curl.exe -fL --retry 3 --retry-delay 5 -o $zip $url
+          if ($LASTEXITCODE -ne 0) { throw "Flutter SDK 下载失败（退出码 $LASTEXITCODE）" }
+
+          Expand-Archive -Path $zip -DestinationPath $env:RUNNER_TEMP -Force
+          $flutterRoot = Join-Path $env:RUNNER_TEMP 'flutter'
+
+          # 官方 Windows zip 内的 Dart SDK 与 flutter_tools.snapshot 是 x64 的，
+          # 删除后让 ARM64 宿主重新下载 ARM64 Dart SDK 并重建 snapshot。
+          Remove-Item (Join-Path $flutterRoot 'bin\cache\dart-sdk') -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item (Join-Path $flutterRoot 'bin\cache\engine-dart-sdk.stamp') -Force -ErrorAction SilentlyContinue
+          Remove-Item (Join-Path $flutterRoot 'bin\cache\flutter_tools.snapshot') -Force -ErrorAction SilentlyContinue
+          Remove-Item (Join-Path $flutterRoot 'bin\cache\flutter_tools.stamp') -Force -ErrorAction SilentlyContinue
+
+          & (Join-Path $flutterRoot 'bin\internal\update_dart_sdk.ps1')
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $flutterRoot 'bin')
+
+          & (Join-Path $flutterRoot 'bin\flutter.bat') --version
+          if ($LASTEXITCODE -ne 0) { throw "flutter --version 失败（退出码 $LASTEXITCODE）" }
+          & (Join-Path $flutterRoot 'bin\flutter.bat') precache --windows
+          if ($LASTEXITCODE -ne 0) { throw "flutter precache 失败（退出码 $LASTEXITCODE）" }
+
+      - name: Verify Dart architecture
+        shell: pwsh
+        run: |
+          $v = (dart --version 2>&1 | Out-String)
+          Write-Host $v.Trim()
+          if ($v -notmatch 'windows_arm64') {
+            throw "Dart 不是 ARM64 宿主，实际输出：$v"
+          }
+
+      - name: Pub get
+        shell: pwsh
+        run: |
+          flutter pub get
+          if ($LASTEXITCODE -ne 0) { throw "flutter pub get 失败（退出码 $LASTEXITCODE）" }
+
+      - name: Build Windows ARM64
+        shell: pwsh
+        run: |
+          flutter build windows --release -t lib/src/main.dart --no-pub
+          if ($LASTEXITCODE -ne 0) { throw "flutter build windows 失败（退出码 $LASTEXITCODE）" }
+
+      - name: Verify ARM64 and package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $release = 'build\windows\arm64\runner\Release'
+          if (-not (Test-Path (Join-Path $release 'jhentai.exe'))) {
+            throw "找不到 ARM64 产物：$release\jhentai.exe"
+          }
+
+          function Get-PeMachine([string]$Path) {
+            $fs = [System.IO.File]::OpenRead($Path)
+            try {
+              $br = [System.IO.BinaryReader]::new($fs)
+              $fs.Position = 0x3C
+              $peOffset = $br.ReadInt32()
+              $fs.Position = $peOffset + 4
+              return ('0x{0:X4}' -f $br.ReadUInt16())
+            } finally {
+              $fs.Close()
+            }
+          }
+
+          $nonArm = @()
+          $files = @(Get-ChildItem $release -File | Where-Object { $_.Extension -in '.exe', '.dll' })
+          foreach ($f in $files) {
+            $machine = Get-PeMachine $f.FullName
+            Write-Host ("{0}  {1}" -f $machine, $f.Name)
+            if ($machine -ne '0xAA64') { $nonArm += $f.Name }
+          }
+          if ($nonArm.Count -gt 0) {
+            throw ("以下文件不是 ARM64（0xAA64）：" + ($nonArm -join ', '))
+          }
+
+          $versionLine = (Select-String -Path pubspec.yaml -Pattern '^version:\s*').Line
+          if (-not $versionLine) { throw "读不到 pubspec.yaml 的 version" }
+          $version = ($versionLine -replace '^version:\s*', '').Trim()
+          Write-Host "Version = $version"
+
+          $destDir = "build\windows\JHenTai_$version"
+          if (Test-Path $destDir) { Remove-Item $destDir -Recurse -Force }
+          New-Item -ItemType Directory -Path $destDir -Force | Out-Null
+          Copy-Item "$release\*" -Destination $destDir -Recurse -Force
+
+          $zip = "build\windows\JHenTai_${version}_Windows_arm64.zip"
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Compress-Archive -Path $destDir -DestinationPath $zip
+          Get-Item $zip | Select-Object Name, Length
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: JHenTai-Windows-arm64
+          path: build/windows/*_Windows_arm64.zip
+          if-no-files-found: error

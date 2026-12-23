@@ -272,6 +272,7 @@ class _CookieTabBody extends StatelessWidget {
   }
 
   Widget _buildVerificationRadios(BuildContext context) {
+    final bool webviewDisabled = GetPlatform.isWindows || GetPlatform.isLinux;
     return GetBuilder<LoginPageLogic>(
       id: LoginPageLogic.cookieVerificationTypeId,
       builder: (_) => Column(
@@ -292,10 +293,12 @@ class _CookieTabBody extends StatelessWidget {
           RadioListTile<CookieVerificationType>(
             value: CookieVerificationType.webview,
             groupValue: state.cookieVerificationType,
-            onChanged: (value) {
-              state.cookieVerificationType = value ?? CookieVerificationType.webview;
-              logic.updateSafely([LoginPageLogic.cookieVerificationTypeId]);
-            },
+            onChanged: webviewDisabled
+                ? null
+                : (CookieVerificationType? value) {
+                    state.cookieVerificationType = value ?? CookieVerificationType.webview;
+                    logic.updateSafely([LoginPageLogic.cookieVerificationTypeId]);
+                  },
             title: Text('${'onlineVerification'.tr}（WebView${'assist'.tr}）', style: const TextStyle(fontSize: 13)),
             dense: true,
             visualDensity: const VisualDensity(horizontal: -4, vertical: -4),
@@ -380,7 +383,7 @@ class _WebTabBody extends StatelessWidget {
                 width: double.infinity,
                 height: 44,
                 child: ElevatedButton(
-                  onPressed: logic.handleWebLogin,
+                  onPressed: (GetPlatform.isWindows || GetPlatform.isLinux) ? null : logic.handleWebLogin,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: UIConfig.loginPageFormIconColor(context),
                     foregroundColor: UIConfig.loginPageBackgroundColor(context),

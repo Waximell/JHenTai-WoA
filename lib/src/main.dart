@@ -1,6 +1,5 @@
 import 'dart:io';
 
-import 'package:desktop_webview_window/desktop_webview_window.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -106,10 +105,6 @@ List<JHLifeCircleBean> lifeCircleBeans = [
 
 void main(List<String> args) async {
   launchArguments = args;
-
-  if (GetPlatform.isDesktop && runWebViewTitleBarWidget(args)) {
-    return;
-  }
 
   WidgetsFlutterBinding.ensureInitialized();
 
