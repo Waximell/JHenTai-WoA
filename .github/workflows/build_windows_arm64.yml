@@ -1,9 +1,19 @@
 name: Build Windows ARM64
 
 # 与上游的 build_publish.yml 并列，不改动它。
-# 目前只做初步构建并上传产物，不做 Release。
+# 两块：build（windows-11-arm）产出 ARM64 zip；package（windows-latest x64）
+# 取 zip 打 ARM64 / x64 MSIX 与 msixbundle，可选发布 Release。
 on:
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: '打包完成后创建 GitHub Release'
+        type: boolean
+        default: false
+      release_tag:
+        description: 'Release 标签（留空则 v<pubspec 版本>）'
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -153,3 +163,225 @@ jobs:
           name: JHenTai-Windows-arm64
           path: build/windows/*_Windows_arm64.zip
           if-no-files-found: error
+
+  package:
+    name: Package Windows MSIX
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout packaging files
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Download ARM64 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: JHenTai-Windows-arm64
+          path: artifacts/arm64
+
+      - name: Extract ARM64 zip and resolve version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zips = @(Get-ChildItem 'artifacts/arm64' -Recurse -Filter '*_Windows_arm64.zip' -File)
+          if ($zips.Count -ne 1) { throw "期望 1 个 ARM64 zip，实际 $($zips.Count) 个" }
+          if ($zips[0].Name -notmatch '^JHenTai_(.+)_Windows_arm64\.zip$') { throw "无法从文件名读取版本：$($zips[0].Name)" }
+          $appVersion = $Matches[1]
+          if ($appVersion -notmatch '^(\d+)\.(\d+)\.(\d+)\+(\d+)$') { throw "版本格式不是 x.y.z+n：$appVersion" }
+          $msixVersion = "$($Matches[1]).$($Matches[2]).$($Matches[3]).$($Matches[4])"
+          Write-Host "APP_VERSION=$appVersion / MSIX_VERSION=$msixVersion"
+
+          $dest = Join-Path $env:RUNNER_TEMP 'jhentai-arm64'
+          Expand-Archive -Path $zips[0].FullName -DestinationPath $dest -Force
+          $exe = Get-ChildItem $dest -Recurse -Filter 'jhentai.exe' -File | Select-Object -First 1
+          if (-not $exe) { throw 'ARM64 zip 里找不到 jhentai.exe' }
+
+          New-Item -ItemType Directory -Force -Path 'dist' | Out-Null
+          Copy-Item $zips[0].FullName 'dist' -Force
+
+          "APP_VERSION=$appVersion" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "MSIX_VERSION=$msixVersion" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "ARM64_APP_DIR=$($exe.Directory.FullName)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - name: Prepare MSIX signing certificate
+        shell: pwsh
+        env:
+          PFX_B64: ${{ secrets.MSIX_PFX_BASE64 }}
+          PFX_PASSWORD: ${{ secrets.MSIX_PFX_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrEmpty($env:PFX_B64)) { throw '缺少 secret MSIX_PFX_BASE64' }
+          if ([string]::IsNullOrEmpty($env:PFX_PASSWORD)) { throw '缺少 secret MSIX_PFX_PASSWORD' }
+          $pfx = Join-Path $env:RUNNER_TEMP 'msix-signing.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:PFX_B64))
+          "MSIX_PFX_PATH=$pfx" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - name: Build ARM64 MSIX
+        shell: pwsh
+        env:
+          MSIX_PFX_PASSWORD: ${{ secrets.MSIX_PFX_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & .\packaging\msix\build-msix.ps1 `
+            -AppDir $env:ARM64_APP_DIR `
+            -Arch arm64 `
+            -Version $env:MSIX_VERSION `
+            -OutputPath "dist\JHenTai_$($env:APP_VERSION)_arm64.msix" `
+            -PfxPath $env:MSIX_PFX_PATH
+
+      - name: Build upstream x64 MSIX
+        shell: pwsh
+        env:
+          MSIX_PFX_PASSWORD: ${{ secrets.MSIX_PFX_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $json = gh api repos/jiangtian616/JHenTai/releases/latest
+          if ($LASTEXITCODE -ne 0) { throw '查询上游 release 失败' }
+          $release = $json | ConvertFrom-Json
+          $asset = $release.assets | Where-Object { $_.name -match '_Windows\.zip$' } | Select-Object -First 1
+          if (-not $asset) { throw "上游 release $($release.tag_name) 没有 Windows zip" }
+          Write-Host "上游 x64：$($release.tag_name) / $($asset.name)"
+
+          $zip = Join-Path $env:RUNNER_TEMP $asset.name
+          curl.exe -fL --retry 3 --retry-delay 5 -o $zip $asset.browser_download_url
+          if ($LASTEXITCODE -ne 0) { throw '上游 x64 zip 下载失败' }
+
+          $x64Dir = Join-Path $env:RUNNER_TEMP 'jhentai-x64'
+          Expand-Archive -Path $zip -DestinationPath $x64Dir -Force
+          $exe = Get-ChildItem $x64Dir -Recurse -Filter 'jhentai.exe' -File | Select-Object -First 1
+          if (-not $exe) { throw '上游 x64 zip 里找不到 jhentai.exe' }
+
+          & .\packaging\msix\build-msix.ps1 `
+            -AppDir $exe.Directory.FullName `
+            -Arch x64 `
+            -Version $env:MSIX_VERSION `
+            -OutputPath "dist\JHenTai_$($env:APP_VERSION)_x64.msix" `
+            -PfxPath $env:MSIX_PFX_PATH
+
+          "UPSTREAM_TAG=$($release.tag_name)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "UPSTREAM_ASSET=$($asset.name)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - name: Build MSIX bundle
+        shell: pwsh
+        env:
+          MSIX_PFX_PASSWORD: ${{ secrets.MSIX_PFX_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & .\packaging\msix\make-bundle.ps1 `
+            -PackageDir 'dist' `
+            -OutputPath "dist\JHenTai_$($env:APP_VERSION).msixbundle" `
+            -PfxPath $env:MSIX_PFX_PATH
+
+      - name: Verify packages
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . .\packaging\msix\sdk-tools.ps1
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+          $distFiles = @(Get-ChildItem 'dist' -File)
+          if ($distFiles.Count -ne 4) { throw "dist 目录应有 4 个文件，实际 $($distFiles.Count)" }
+
+          $publisher = 'CN=Waximell, C=CN'
+          $expected = [ordered]@{
+            "dist\JHenTai_$($env:APP_VERSION)_arm64.msix" = @{ Arch = 'arm64'; Machine = 0xAA64 }
+            "dist\JHenTai_$($env:APP_VERSION)_x64.msix"   = @{ Arch = 'x64';   Machine = 0x8664 }
+          }
+
+          foreach ($path in $expected.Keys) {
+            if (-not (Test-Path $path)) { throw "缺少 MSIX：$path" }
+            $sig = Get-AuthenticodeSignature $path
+            if (-not $sig.SignerCertificate) { throw "没有签名：$path（$($sig.Status)）" }
+            if ($sig.SignerCertificate.Subject -ne $publisher) { throw "签名者不是预期证书：$path / $($sig.SignerCertificate.Subject)" }
+
+            $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $path))
+            try {
+              $names = @($zip.Entries | ForEach-Object { $_.FullName -replace '\\', '/' })
+              $required = @(
+                'AppxManifest.xml', 'resources.pri', 'jhentai.exe',
+                'Assets/Square44x44Logo.png',
+                'Assets/Square44x44Logo.scale-100.png',
+                'Assets/Square44x44Logo.scale-400.png',
+                'Assets/Square44x44Logo.targetsize-32.png',
+                'Assets/Square44x44Logo.targetsize-32_altform-unplated.png',
+                'Assets/Square44x44Logo.targetsize-32_altform-lightunplated.png',
+                'Assets/Square150x150Logo.png',
+                'Assets/StoreLogo.png'
+              )
+              foreach ($need in $required) {
+                if ($names -notcontains $need) { throw "$path 缺少 $need" }
+              }
+
+              $manifestEntry = $zip.GetEntry('AppxManifest.xml')
+              $reader = New-Object IO.StreamReader($manifestEntry.Open())
+              try { $manifest = $reader.ReadToEnd() } finally { $reader.Dispose() }
+              if ($manifest -notmatch "ProcessorArchitecture=`"$($expected[$path].Arch)`"") { throw "$path 的架构不对" }
+              if ($manifest -notmatch [regex]::Escape($publisher)) { throw "$path 的 Publisher 与证书不符" }
+              if ($manifest -notmatch [regex]::Escape("Version=`"$($env:MSIX_VERSION)`"")) { throw "$path 的 Version 不对" }
+              if ($manifest -notmatch 'runFullTrust') { throw "$path 缺少 runFullTrust" }
+              if ($manifest -notmatch 'windows\.appExecutionAlias' -or $manifest -notmatch 'JHenTai\.exe') { throw "$path 缺少 JHenTai 执行别名" }
+
+              $exeEntry = $zip.Entries | Where-Object { $_.FullName -eq 'jhentai.exe' } | Select-Object -First 1
+              $tmpExe = Join-Path $env:RUNNER_TEMP "check-$($expected[$path].Arch).exe"
+              [IO.Compression.ZipFileExtensions]::ExtractToFile($exeEntry, $tmpExe, $true)
+            } finally {
+              $zip.Dispose()
+            }
+
+            $machine = Get-PeMachine $tmpExe
+            if ($machine -ne $expected[$path].Machine) { throw "$path 内的 exe 架构是 0x$('{0:X4}' -f $machine)" }
+            Write-Host ("{0}  OK：{1} / 0x{2:X4}" -f $path, $expected[$path].Arch, $machine)
+          }
+
+          $bundle = "dist\JHenTai_$($env:APP_VERSION).msixbundle"
+          if (-not (Test-Path $bundle)) { throw '缺少 msixbundle' }
+          $sig = Get-AuthenticodeSignature $bundle
+          if (-not $sig.SignerCertificate -or $sig.SignerCertificate.Subject -ne $publisher) { throw 'bundle 签名不对' }
+          $bz = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $bundle))
+          try {
+            $bnames = @($bz.Entries | ForEach-Object { $_.FullName -replace '\\', '/' })
+            $inner = @($bnames | Where-Object { $_ -like '*.msix' })
+            if ($inner.Count -ne 2) { throw "bundle 内应有 2 个 msix，实际 $($inner.Count)" }
+            if ($bnames -notcontains 'AppxMetadata/AppxBundleManifest.xml') { throw 'bundle 缺少 AppxBundleManifest.xml' }
+          } finally {
+            $bz.Dispose()
+          }
+          Write-Host "bundle OK：$bundle"
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: JHenTai-Windows-packages
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Create GitHub Release
+        if: ${{ inputs.publish_release }}
+        shell: pwsh
+        env:
+          TAG_INPUT: ${{ inputs.release_tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:TAG_INPUT
+          if (-not $tag) { $tag = "v$($env:APP_VERSION)" }
+          Write-Host "Release tag = $tag"
+
+          gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) { throw "Release $tag 已存在" }
+          $LASTEXITCODE = 0
+
+          $assets = @(Get-ChildItem 'dist' -File | ForEach-Object FullName)
+          if ($assets.Count -ne 4) { throw "期望 4 个发布资产，实际 $($assets.Count)" }
+          $template = Get-Content 'packaging/RELEASE-NOTES.md' -Raw -Encoding utf8
+          $notes = $template.Replace('{{VERSION}}', $env:APP_VERSION).TrimEnd()
+          $notesFile = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          Set-Content -Path $notesFile -Value $notes -Encoding utf8 -NoNewline
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --title $tag --notes-file $notesFile
+          if ($LASTEXITCODE -ne 0) { throw 'Release 创建失败' }
