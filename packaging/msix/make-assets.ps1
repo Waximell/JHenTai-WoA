@@ -59,10 +59,8 @@ foreach ($base in @(
 # targetsize 组：任务栏 / 开始菜单
 foreach ($ts in @(16, 24, 32, 48, 256)) {
     Save-Resized -Image $src -Size $ts -Path (Join-Path $OutDir "Square44x44Logo.targetsize-$ts.png")
-    if ($ts -ne 256) {
-        Save-Resized -Image $src -Size $ts -Path (Join-Path $OutDir "Square44x44Logo.targetsize-${ts}_altform-unplated.png")
-        Save-Resized -Image $src -Size $ts -Path (Join-Path $OutDir "Square44x44Logo.targetsize-${ts}_altform-lightunplated.png")
-    }
+    Save-Resized -Image $src -Size $ts -Path (Join-Path $OutDir "Square44x44Logo.targetsize-${ts}_altform-unplated.png")
+    Save-Resized -Image $src -Size $ts -Path (Join-Path $OutDir "Square44x44Logo.targetsize-${ts}_altform-lightunplated.png")
 }
 
 Save-Resized -Image $src -Size 50 -Path (Join-Path $OutDir 'StoreLogo.png')

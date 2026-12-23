@@ -328,6 +328,8 @@ jobs:
                 'Assets/Square44x44Logo.targetsize-32.png',
                 'Assets/Square44x44Logo.targetsize-32_altform-unplated.png',
                 'Assets/Square44x44Logo.targetsize-32_altform-lightunplated.png',
+                'Assets/Square44x44Logo.targetsize-256_altform-unplated.png',
+                'Assets/Square44x44Logo.targetsize-256_altform-lightunplated.png',
                 'Assets/Square150x150Logo.png',
                 'Assets/StoreLogo.png'
               )
