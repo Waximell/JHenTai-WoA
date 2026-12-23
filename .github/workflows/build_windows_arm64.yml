@@ -32,34 +32,51 @@ jobs:
             throw "runner 不是 ARM64 宿主"
           }
 
+      - name: Restore Flutter SDK cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/flutter
+          key: flutter-${{ env.FLUTTER_VERSION }}-windows-arm64-v1
+
       - name: Install Flutter (ARM64 bootstrap)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $ver = $env:FLUTTER_VERSION
-          $zip = Join-Path $env:RUNNER_TEMP "flutter_windows_$ver-stable.zip"
-          $url = "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_$ver-stable.zip"
-          Write-Host "Downloading $url"
-          curl.exe -fL --retry 3 --retry-delay 5 -o $zip $url
-          if ($LASTEXITCODE -ne 0) { throw "Flutter SDK 下载失败（退出码 $LASTEXITCODE）" }
-
-          Expand-Archive -Path $zip -DestinationPath $env:RUNNER_TEMP -Force
           $flutterRoot = Join-Path $env:RUNNER_TEMP 'flutter'
+          $cacheMarker = Join-Path $flutterRoot 'bin\cache\.arm64-bootstrapped'
 
-          # 官方 Windows zip 内的 Dart SDK 与 flutter_tools.snapshot 是 x64 的，
-          # 删除后让 ARM64 宿主重新下载 ARM64 Dart SDK 并重建 snapshot。
-          Remove-Item (Join-Path $flutterRoot 'bin\cache\dart-sdk') -Recurse -Force -ErrorAction SilentlyContinue
-          Remove-Item (Join-Path $flutterRoot 'bin\cache\engine-dart-sdk.stamp') -Force -ErrorAction SilentlyContinue
-          Remove-Item (Join-Path $flutterRoot 'bin\cache\flutter_tools.snapshot') -Force -ErrorAction SilentlyContinue
-          Remove-Item (Join-Path $flutterRoot 'bin\cache\flutter_tools.stamp') -Force -ErrorAction SilentlyContinue
+          if (Test-Path $cacheMarker) {
+            Write-Host "Using cached Flutter SDK: $flutterRoot"
+          } else {
+            $ver = $env:FLUTTER_VERSION
+            $zip = Join-Path $env:RUNNER_TEMP "flutter_windows_$ver-stable.zip"
+            $url = "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_$ver-stable.zip"
+            Write-Host "Downloading $url"
+            curl.exe -fL --retry 3 --retry-delay 5 -o $zip $url
+            if ($LASTEXITCODE -ne 0) { throw "Flutter SDK 下载失败（退出码 $LASTEXITCODE）" }
 
-          & (Join-Path $flutterRoot 'bin\internal\update_dart_sdk.ps1')
+            Expand-Archive -Path $zip -DestinationPath $env:RUNNER_TEMP -Force
+
+            # 官方 Windows zip 内的 Dart SDK 与 flutter_tools.snapshot 是 x64 的，
+            # 删除后让 ARM64 宿主重新下载 ARM64 Dart SDK 并重建 snapshot。
+            Remove-Item (Join-Path $flutterRoot 'bin\cache\dart-sdk') -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item (Join-Path $flutterRoot 'bin\cache\engine-dart-sdk.stamp') -Force -ErrorAction SilentlyContinue
+            Remove-Item (Join-Path $flutterRoot 'bin\cache\flutter_tools.snapshot') -Force -ErrorAction SilentlyContinue
+            Remove-Item (Join-Path $flutterRoot 'bin\cache\flutter_tools.stamp') -Force -ErrorAction SilentlyContinue
+
+            & (Join-Path $flutterRoot 'bin\internal\update_dart_sdk.ps1')
+          }
+
           Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $flutterRoot 'bin')
 
           & (Join-Path $flutterRoot 'bin\flutter.bat') --version
           if ($LASTEXITCODE -ne 0) { throw "flutter --version 失败（退出码 $LASTEXITCODE）" }
           & (Join-Path $flutterRoot 'bin\flutter.bat') precache --windows
           if ($LASTEXITCODE -ne 0) { throw "flutter precache 失败（退出码 $LASTEXITCODE）" }
+
+          if (-not (Test-Path $cacheMarker)) {
+            New-Item -ItemType File -Path $cacheMarker -Force | Out-Null
+          }
 
       - name: Verify Dart architecture
         shell: pwsh
