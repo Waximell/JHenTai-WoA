@@ -9,7 +9,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Source = (Join-Path $PSScriptRoot '..\..\assets\icon\JHenTai-square.png'),
+    [string]$Source = (Join-Path $PSScriptRoot '..\..\assets\icon\JHenTai.png'),
     [string]$OutDir = (Join-Path $PSScriptRoot 'assets')
 )
 

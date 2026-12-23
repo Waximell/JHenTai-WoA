@@ -11,7 +11,7 @@ on:
         type: boolean
         default: false
       release_tag:
-        description: 'Release 标签（留空则 v<pubspec 版本>）'
+        description: 'Release 标签（留空则 v<完整版本号>）'
         type: string
         default: ''
 
@@ -32,6 +32,23 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version (pubspec + commit count)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $count = [int](git rev-list --count HEAD)
+          $text = Get-Content 'pubspec.yaml' -Raw
+          if ($text -notmatch '(?m)^version:\s*(\d+\.\d+\.\d+)\+\d+\s*$') {
+            throw 'pubspec.yaml 里没有 x.y.z+n 形式的 version'
+          }
+          $versionName = $Matches[1]
+          $version = "$versionName+$count"
+          $text = [regex]::Replace($text, '(?m)^version:[^\r\n]*', "version: $version")
+          [IO.File]::WriteAllText((Resolve-Path 'pubspec.yaml'), $text, [Text.UTF8Encoding]::new($false))
+          Write-Host "Version = $version (commit count $count)"
 
       - name: Check host architecture
         shell: pwsh
@@ -379,8 +396,9 @@ jobs:
 
           $assets = @(Get-ChildItem 'dist' -File | ForEach-Object FullName)
           if ($assets.Count -ne 4) { throw "期望 4 个发布资产，实际 $($assets.Count)" }
+          $upstreamVersion = ($env:APP_VERSION -split '\+')[0]
           $template = Get-Content 'packaging/RELEASE-NOTES.md' -Raw -Encoding utf8
-          $notes = $template.Replace('{{VERSION}}', $env:APP_VERSION).TrimEnd()
+          $notes = $template.Replace('{{UPSTREAM_VERSION}}', $upstreamVersion).TrimEnd()
           $notesFile = Join-Path $env:RUNNER_TEMP 'release-notes.md'
           Set-Content -Path $notesFile -Value $notes -Encoding utf8 -NoNewline
           gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --title $tag --notes-file $notesFile

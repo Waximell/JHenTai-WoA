@@ -1,3 +1,7 @@
+# 本仓库为 JHenTai 的 WoA 构建分支
+
+目的为尝试给 JHenTai 制作 Windows on ARM 的二进制，并简单打包为 Msix 方便自用。具体工作、修改、workflow 由 AI（DeepSeek-V4.1-Flash）执行，如果介意请绕行。
+
 ![platform](https://img.shields.io/badge/Platform-Android%20%7C%20iOS%20%7C%20Windows%20%7C%20MacOS%20%7C%20Linux-brightgreen)
 ![last-commit](https://img.shields.io/github/last-commit/jiangtian616/JHenTai)
 [![downloads](https://img.shields.io/github/downloads/jiangtian616/JHenTai/total)](https://github.com/jiangtian616/JHenTai/releases)
